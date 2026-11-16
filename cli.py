@@ -76,7 +76,7 @@ def simulate(
 
     simulation_types = (
         SimulationType.BASELINE,
-        SimulationType.ECM,
+        # SimulationType.ECM,
         # SimulationType.OPTIMIZATION,
         # SimulationType.PV,
     )

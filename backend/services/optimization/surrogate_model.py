@@ -9,7 +9,7 @@ from catboost import CatBoostRegressor
 from joblib import dump, load
 from loguru import logger
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import GroupShuffleSplit
 from sklearn.preprocessing import OneHotEncoder
 from xgboost import XGBRegressor
 
@@ -25,7 +25,7 @@ class ISurrogateModel(ABC):
         pass
 
     @abstractmethod
-    def train(self, x: np.ndarray, y: np.ndarray) -> None:
+    def train(self, x: np.ndarray, y: np.ndarray, groups: np.ndarray) -> None:
         pass
 
     @abstractmethod
@@ -35,6 +35,17 @@ class ISurrogateModel(ABC):
     @abstractmethod
     def predict(self, x: np.ndarray) -> np.ndarray:
         pass
+
+    @abstractmethod
+    def fit_all(self, x: np.ndarray, y: np.ndarray) -> None:
+        pass
+
+    def _group_split(
+        self, x: np.ndarray, y: np.ndarray, groups: np.ndarray, seed: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        splitter = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=seed)
+        train_idx, test_idx = next(splitter.split(x, y, groups))
+        return x[train_idx], x[test_idx], y[train_idx], y[test_idx]
 
 
 class XGBoostSurrogateModel(ISurrogateModel):
@@ -55,10 +66,13 @@ class XGBoostSurrogateModel(ISurrogateModel):
         self._x_test: np.ndarray = np.array([])
         self._y_test: np.ndarray = np.array([])
 
-    def train(self, x: np.ndarray, y: np.ndarray) -> None:
-        x_train, x_test, y_train, y_test = train_test_split(
-            x, y, test_size=0.2, random_state=self._seed
-        )
+    def fit_all(self, x: np.ndarray, y: np.ndarray) -> None:
+        self._model.fit(x, y, verbose=False)
+        self._x_test = np.array([])
+        self._y_test = np.array([])
+
+    def train(self, x: np.ndarray, y: np.ndarray, groups: np.ndarray) -> None:
+        x_train, x_test, y_train, y_test = self._group_split(x, y, groups, self._seed)
         self._model.fit(
             x_train,
             y_train,
@@ -115,10 +129,13 @@ class CatboostSurrogateModel(ISurrogateModel):
         self._x_test: np.ndarray = np.array([])
         self._y_test: np.ndarray = np.array([])
 
-    def train(self, x: np.ndarray, y: np.ndarray) -> None:
-        x_train, x_test, y_train, y_test = train_test_split(
-            x, y, test_size=0.2, random_state=self._seed
-        )
+    def fit_all(self, x: np.ndarray, y: np.ndarray) -> None:
+        self._model.fit(x, y, verbose=False)
+        self._x_test = np.array([])
+        self._y_test = np.array([])
+
+    def train(self, x: np.ndarray, y: np.ndarray, groups: np.ndarray) -> None:
+        x_train, x_test, y_train, y_test = self._group_split(x, y, groups, self._seed)
         self._model.fit(x_train, y_train)
         self._x_test = x_test
         self._y_test = y_test
@@ -215,16 +232,14 @@ def train_and_save_surrogate_model(
             axis=1,
         )
         y = ecm_data[TARGET_NAMES].values.astype(np.float32)
-        surrogate_model.train(x, y)
+        groups = ecm_data.groupby(FEATURE_NAMES, sort=False).ngroup().to_numpy()
+        surrogate_model.train(x, y, groups)
+        evaluate_metrics = surrogate_model.evaluate()
+        surrogate_model.fit_all(x, y)
 
         evaluate_file_path = surrogate_model_path.parent / "evaluate.json"
         evaluate_file_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(
-            file=evaluate_file_path,
-            mode="w",
-            encoding="utf-8",
-        ) as f:
-            evaluate_metrics = surrogate_model.evaluate()
+        with open(file=evaluate_file_path, mode="w", encoding="utf-8") as f:
             json.dump(evaluate_metrics, f, indent=4)
 
         _dump_atomic(surrogate_model, surrogate_model_path)
