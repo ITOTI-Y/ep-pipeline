@@ -179,6 +179,11 @@ def parallel_run(
                 for idf_file, weather_file, idx, ecm_params in ecm_jobs
             )
             df = collect_ecm_rows(config, city, building_type)
+            rows_path = (
+                config.paths.sim_dir / "ecm_rows" / city / f"{building_type}.parquet"
+            )
+            rows_path.parent.mkdir(parents=True, exist_ok=True)
+            df.to_parquet(rows_path)
             train_and_save_surrogate_model(config, city, building_type, df)
             delete_ecm_outputs(config, city, building_type)
     else:
