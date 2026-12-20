@@ -260,6 +260,10 @@ class ECMApply(IApply):
         for infiltration in infiltration_objects.values():
             infiltration.design_flow_rate_calculation_method = "AirChanges/Hour"
             infiltration.air_changes_per_hour = parameters.infiltration_rate
+            infiltration.constant_term_coefficient = 1.0
+            infiltration.temperature_term_coefficient = 0.0
+            infiltration.velocity_term_coefficient = 0.0
+            infiltration.velocity_squared_term_coefficient = 0.0
             logger.debug(
                 f"Set infiltration rate to {parameters.infiltration_rate} ACH for {infiltration.name}"
             )

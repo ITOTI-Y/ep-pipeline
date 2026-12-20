@@ -40,6 +40,8 @@ NATURAL_VENTILATION_MAX_OUTDOOR_C: Final = 26.0
 NATURAL_VENTILATION_MIN_OUTDOOR_C: Final = 18.0
 NATURAL_VENTILATION_MIN_INDOOR_C: Final = 18.0
 NATURAL_VENTILATION_DELTA_C: Final = 1.0
+INFILTRATION_FLOW_PER_EXTERIOR_WALL_AREA: Final = 0.001024
+INFILTRATION_VELOCITY_COEFFICIENT: Final = 0.224
 FOUNDATION_WALL_SHARED_FRACTION: Final = 0.99
 MONTHS: Final = (
     "january",
@@ -97,7 +99,11 @@ class GeneralApply(IApply):
             sim_control.maximum_number_of_hvac_sizing_simulation_passes = 2
 
     def _add_infiltration(self, idf: IDF) -> None:
-        """Add a zero-ACH infiltration object to every zone that has none."""
+        """Add wall-area infiltration to every exterior zone that has none.
+
+        Rates follow PNNL-18898: 0.001024 m3/s per m2 of exterior wall area at
+        a local wind speed of 4.47 m/s, scaled linearly with wind speed.
+        """
         added = 0
         for zone in idf.all_of_type(Zone).values():
             if zone.referencing(ZoneInfiltrationDesignFlowRate):
@@ -112,15 +118,18 @@ class GeneralApply(IApply):
                 ZoneInfiltrationDesignFlowRate(
                     name=f"{zone.name}_infiltration",
                     zone_or_zonelist_or_space_or_spacelist_name=zone.name,
-                    design_flow_rate_calculation_method="AirChanges/Hour",
-                    design_flow_rate=0.0,
-                    flow_rate_per_floor_area=0.0,
-                    flow_rate_per_exterior_surface_area=0.0,
-                    air_changes_per_hour=0.0,
+                    design_flow_rate_calculation_method="Flow/ExteriorWallArea",
+                    flow_rate_per_exterior_surface_area=(
+                        INFILTRATION_FLOW_PER_EXTERIOR_WALL_AREA
+                    ),
+                    constant_term_coefficient=0.0,
+                    temperature_term_coefficient=0.0,
+                    velocity_term_coefficient=INFILTRATION_VELOCITY_COEFFICIENT,
+                    velocity_squared_term_coefficient=0.0,
                 )
             )
             added += 1
-        logger.info(f"Added {added} zero-flow infiltration objects")
+        logger.info(f"Added {added} exterior-wall infiltration objects")
 
     def _add_natural_ventilation(self, idf: IDF) -> None:
         """Add a closed opening for every exterior window that has none.

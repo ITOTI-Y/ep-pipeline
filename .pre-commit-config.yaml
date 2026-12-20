@@ -1,28 +1,21 @@
-default_install_hook_types: [pre-commit, pre-push]
-
 repos:
   - repo: local
     hooks:
       - id: ruff-check
         name: ruff check
-        entry: uv run --frozen ruff check --fix --force-exclude
+        entry: uv run ruff check
         language: system
-        types_or: [python, pyi]
-        require_serial: true
-        stages: [pre-commit]
-
+        types: [python]
+        pass_filenames: false
       - id: ruff-format
         name: ruff format
-        entry: uv run --frozen ruff format --force-exclude
+        entry: uv run ruff format --check
         language: system
-        types_or: [python, pyi]
-        require_serial: true
-        stages: [pre-commit]
-
-      - id: ty-check
-        name: ty check
-        entry: uv run --frozen ty check
-        language: system
-        types_or: [python, pyi]
+        types: [python]
         pass_filenames: false
-        stages: [pre-commit, pre-push]
+      - id: ty
+        name: ty check
+        entry: uv run ty check
+        language: system
+        types: [python]
+        pass_filenames: false
