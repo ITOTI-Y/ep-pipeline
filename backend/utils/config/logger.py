@@ -7,6 +7,9 @@ from loguru import logger
 def set_logger(log_dir: Path | None = None) -> None:
     logger.remove()
     if log_dir:
+        # Workers chdir into simulation output dirs; a relative sink path would
+        # make rotated log files land there and block deleting those dirs.
+        log_dir = log_dir.resolve()
         logger.add(
             log_dir / "info.log",
             level="INFO",
