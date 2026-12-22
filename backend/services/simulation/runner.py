@@ -1,7 +1,10 @@
+import shutil
 from collections.abc import Callable
 from functools import cache
 from itertools import groupby
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Final
 
 from idfpy import IDF
 from joblib import Parallel, delayed, load
@@ -31,6 +34,8 @@ from backend.services.simulation.pv_service import PVService
 from backend.services.simulation.result_parser import ResultParser
 from backend.utils.config import ConfigManager
 
+ECM_CASE_TIMEOUT_S: Final = 4 * 3600
+
 
 @cache
 def _worker_config(config_dir: str) -> ConfigManager:
@@ -47,12 +52,9 @@ def build_service(
     idf_file: IDFFile,
     weather_file: WeatherFile,
     simulation_type: SimulationType,
-    idx: int,
+    output_directory: Path,
     ecm_params: ECMParameters | None,
 ) -> ISimulationService:
-    output_directory = job_output_dir(
-        config, idf_file, weather_file, idx, simulation_type
-    )
     job = SimulationJob(
         idf_file=idf_file,
         idf=IDF.load(idf_file.file_path),
@@ -127,7 +129,7 @@ def _run_job_spec(
         logger.info(f"Skipping existing job: {output_dir}")
         return
     service = build_service(
-        config, idf_file, weather_file, simulation_type, idx, ecm_params
+        config, idf_file, weather_file, simulation_type, output_dir, ecm_params
     )
     result = service.run()
     if result.success:
@@ -135,6 +137,48 @@ def _run_job_spec(
     else:
         logger.error(f"Job failed: {output_dir}")
     return
+
+
+def _run_ecm_job(
+    config_dir: str,
+    idf_file: IDFFile,
+    weather_file: WeatherFile,
+    idx: int,
+    ecm_params: ECMParameters,
+) -> None:
+    """Simulate one ECM case in a local temporary directory.
+
+    EnergyPlus holds an exclusive SQLite lock for the whole simulation, which is
+    unreliable on network file systems. Only ``result.pkl``, or the ``*.err``
+    files of a failed case, are copied to the output directory.
+    """
+    config = _worker_config(config_dir)
+    output_dir = job_output_dir(config, idf_file, weather_file, idx, SimulationType.ECM)
+    result_path = output_dir / "result.pkl"
+    if result_path.exists() and load(result_path).ecm_parameters == ecm_params:
+        logger.info(f"Skipping existing job: {output_dir}")
+        return
+
+    with TemporaryDirectory(prefix="ecm_") as run_dir:
+        service = build_service(
+            config,
+            idf_file,
+            weather_file,
+            SimulationType.ECM,
+            Path(run_dir),
+            ecm_params,
+        )
+        result = service.run()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        if result.success:
+            partial_path = result_path.with_name(f"{result_path.name}.partial")
+            shutil.copyfile(Path(run_dir) / "result.pkl", partial_path)
+            partial_path.replace(result_path)
+            logger.info(f"Job completed successfully: {output_dir}")
+        else:
+            for err_file in Path(run_dir).glob("*.err"):
+                shutil.copy(err_file, output_dir)
+            logger.error(f"Job failed: {output_dir}: {result.errors}")
 
 
 def parallel_run(
@@ -154,6 +198,7 @@ def parallel_run(
             )
             for bt in {idf.building_type for idf, _, _, _ in jobs}
         }
+        incomplete: list[str] = []
         for (city, building_type), group in groupby(jobs, key=_group_key):
             model_path = job_surrogate_model_path(config, city, building_type)
             if model_path.exists():
@@ -172,13 +217,21 @@ def parallel_run(
                 backend="loky",
                 initializer=init_worker,
                 initargs=(str(config.paths.log_dir),),
+                timeout=ECM_CASE_TIMEOUT_S,
             )(
-                delayed(_run_job_spec)(
-                    config_dir, idf_file, weather_file, simulation_type, idx, ecm_params
+                delayed(_run_ecm_job)(
+                    config_dir, idf_file, weather_file, idx, ecm_params
                 )
                 for idf_file, weather_file, idx, ecm_params in ecm_jobs
             )
             df = collect_ecm_rows(config, city, building_type)
+            if len(df) != len(ecm_jobs):
+                logger.error(
+                    f"{city}/{building_type}: {len(df)}/{len(ecm_jobs)} cases "
+                    "succeeded; outputs kept, surrogate model not trained"
+                )
+                incomplete.append(f"{city}/{building_type}")
+                continue
             rows_path = (
                 config.paths.sim_dir / "ecm_rows" / city / f"{building_type}.parquet"
             )
@@ -186,6 +239,8 @@ def parallel_run(
             df.to_parquet(rows_path)
             train_and_save_surrogate_model(config, city, building_type, df)
             delete_ecm_outputs(config, city, building_type)
+        if incomplete:
+            raise RuntimeError(f"Incomplete ECM runs: {', '.join(incomplete)}")
     else:
         _ = Parallel(
             n_jobs=n_jobs,

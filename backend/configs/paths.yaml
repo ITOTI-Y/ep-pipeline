@@ -9,7 +9,7 @@ paths:
   ecm_dir: ${paths.output_dir}/ecm/
   optimization_dir: ${paths.output_dir}/optimization/
   visualization_dir: ${paths.output_dir}/visualization/
-  log_dir: ${paths.output_dir}/logs/
+  log_dir: ${oc.env:EP_LOG_DIR,${paths.output_dir}/logs/}
   csv_dir: ${paths.output_dir}/paper_data/
   epw_dir: ${paths.data_dir}/epws/
   ddy_dir: ${paths.data_dir}/ddys/
